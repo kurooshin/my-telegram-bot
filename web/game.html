@@ -209,9 +209,16 @@ body{
   align-items:center;
   gap:6px;
   margin-top:2px;
+  direction:ltr !important;
 }
 .dpad-wrap.hidden{display:none}
-.dpad-row{display:flex;gap:8px;align-items:center;justify-content:center}
+.dpad-row{
+  display:flex;
+  gap:8px;
+  align-items:center;
+  justify-content:center;
+  direction:ltr !important;
+}
 .dpad-btn{
   width:58px;
   height:44px;
@@ -365,15 +372,15 @@ body{
     </div>
   </div>
 
-  <!-- Virtual D-Pad -->
-  <div class="dpad-wrap" id="dpadWrap">
-    <div class="dpad-row">
+  <!-- Virtual D-Pad (Left on Left, Right on Right) -->
+  <div class="dpad-wrap" id="dpadWrap" style="direction:ltr">
+    <div class="dpad-row" style="direction:ltr">
       <button class="dpad-btn" id="btnUp">▲</button>
     </div>
-    <div class="dpad-row">
-      <button class="dpad-btn" id="btnLeft">◀</button>
-      <button class="dpad-btn" id="btnDown">▼</button>
-      <button class="dpad-btn" id="btnRight">▶</button>
+    <div class="dpad-row" style="direction:ltr">
+      <button class="dpad-btn" id="btnLeft" title="چپ">◀</button>
+      <button class="dpad-btn" id="btnDown" title="پایین">▼</button>
+      <button class="dpad-btn" id="btnRight" title="راست">▶</button>
     </div>
   </div>
 
@@ -656,11 +663,17 @@ canvas.addEventListener('touchend',e=>{
   touchStartX=0;
 },{passive:true});
 
-// D-Pad buttons
-document.getElementById('btnUp').addEventListener('click',()=>setDirection(0,-1));
-document.getElementById('btnDown').addEventListener('click',()=>setDirection(0,1));
-document.getElementById('btnLeft').addEventListener('click',()=>setDirection(-1,0));
-document.getElementById('btnRight').addEventListener('click',()=>setDirection(1,0));
+// D-Pad buttons (instant touch & click response)
+function bindDpad(id,dx,dy){
+  const el=document.getElementById(id);
+  const trigger=(e)=>{e.preventDefault();setDirection(dx,dy);};
+  el.addEventListener('pointerdown',trigger);
+  el.addEventListener('click',trigger);
+}
+bindDpad('btnUp',0,-1);
+bindDpad('btnDown',0,1);
+bindDpad('btnLeft',-1,0);
+bindDpad('btnRight',1,0);
 
 // ==========================================
 // 6. PARTICLES & FLOATING TEXTS
