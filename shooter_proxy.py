@@ -19,11 +19,26 @@ async def run_game_server():
     if not node:
         logger.warning('Node.js not found, shooter game is disabled')
         return
+    # توکن و رمزهای ربات داده نمی‌شوند؛ فقط متغیرهایی که Node و npm لازم دارند
+    env = {k: v for k, v in os.environ.items()
+           if k in ('PATH', 'HOME') or k.lower().startswith(('npm_config_', 'node_')) or k.lower().endswith('_proxy')}
     while True:
+        # اگر پکیج‌ها موقع build نصب نشده باشند، همین‌جا نصب می‌شوند
+        if not os.path.isdir(os.path.join(ROOT, 'node_modules', 'socket.io')):
+            npm = shutil.which('npm')
+            if not npm:
+                logger.error('npm not found, cannot install shooter packages')
+                return
+            logger.info('Installing shooter packages...')
+            install = await asyncio.create_subprocess_exec(npm, 'install', '--omit=dev', cwd=ROOT, env=env)
+            if await install.wait() != 0:
+                logger.error('npm install failed, retrying in 30s')
+                await asyncio.sleep(30)
+                continue
         proc = await asyncio.create_subprocess_exec(
             node, 'server.js', cwd=ROOT,
             # فقط متغیرهای لازم: توکن و رمزهای ربات به این پردازه داده نمی‌شوند
-            env={'PATH': os.environ.get('PATH', ''), 'PORT': str(PORT), 'HOST': '127.0.0.1'},
+            env={**env, 'PORT': str(PORT), 'HOST': '127.0.0.1'},
         )
         try:
             await proc.wait()
@@ -44,7 +59,10 @@ class PageHandler(tornado.web.RequestHandler):
             res = await tornado.httpclient.AsyncHTTPClient().fetch(f'http://127.0.0.1:{PORT}{upstream}')
         except Exception as e:
             logger.error('Shooter proxy error: %s', e)
-            raise tornado.web.HTTPError(502)
+            self.set_status(503)
+            self.set_header('Content-Type', 'text/html; charset=utf-8')
+            self.write('<meta http-equiv="refresh" content="5"><p dir="rtl">بازی در حال آماده شدن است...</p>')
+            return
         self.set_header('Content-Type', res.headers.get('Content-Type', 'text/html'))
         self.set_header('Cache-Control', 'no-cache')
         self.write(res.body)
