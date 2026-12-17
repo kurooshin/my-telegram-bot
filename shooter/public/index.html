@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>میدان آتش</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; font-family: Tahoma, sans-serif; }
+  body { background: #101418; color: #e8eef2; overflow: hidden; }
+  canvas { display: block; cursor: none; }
+  #lobby { position: fixed; inset: 0; background: #101418f2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; text-align: center; line-height: 2; }
+  select { padding: 6px; margin: 8px; }
+  canvas { touch-action: none; }
+  #lobby { overflow-y: auto; justify-content: safe center; padding: 12px; }
+  #pad { display: none; position: fixed; right: 8px; top: 40%; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #pad button { width: 58px; height: 46px; padding: 0; font-size: 12px; background: #ffffff33; color: #fff; touch-action: none; }
+  body.touch.playing #pad { display: grid; }
+  body.touch canvas { cursor: default; }
+  h1 { font-size: 52px; color: #ffb000; }
+  input, button { font-size: 17px; padding: 12px; width: 280px; border-radius: 6px; border: 2px solid #3b4752; background: #1b2229; color: inherit; text-align: center; }
+  button { background: #ffb000; color: #101418; border: 0; font-weight: bold; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="pad">
+  <button data-act="dash">جاخالی</button><button data-act="nade">نارنجک</button>
+  <button data-act="reload">خشاب</button><button data-act="swap">سلاح</button>
+  <button data-act="car">ماشین</button>
+</div>
+<form id="lobby">
+  <h1>میدان آتش</h1>
+  <p>اولین کسی که ۳۰ کشته بگیرد برنده است</p>
+  <input id="name" maxlength="14" placeholder="نام شما">
+  <button id="enter">ورود به لابی</button>
+  <div id="room" hidden>
+    <div id="list"></div>
+    <label>تعداد ربات (۰ تا ۱۵): <input id="bots" type="number" min="0" max="15" value="9"></label><br>
+    <label>هوش ربات‌ها: <select id="level"><option value="1">معمولی</option><option value="2" selected>باهوش</option><option value="3">خیلی باهوش</option></select></label><br>
+    <button type="button" id="ready">آماده‌ام</button>
+  </div>
+  <p>حرکت: WASD | شلیک: کلیک چپ | نارنجک: کلیک راست یا G<br>جاخالی: Shift | خشاب: R | تعویض سلاح: Q | ماشین: E | زوم: چرخ موس | دوربین دوچشمی: V | قطع صدا: M</p>
+</form>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/shooter/socket.io/socket.io.js"></script>
+<script>
+const socket = io({ path: '/shooter/socket.io', transports: ['websocket'] }), canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
+const NAMES = { pistol: 'کلت', smg: 'مسلسل', shotgun: 'شاتگان', sniper: 'تک‌تیرانداز', health: 'جان', armor: 'زره' };
+const MAG = { pistol: 12, smg: 32, shotgun: 6, sniper: 5 };
+let zoom = .75, scope = false;
+let myId, map = { W: 4000, H: 2800, walls: [] }, S = { now: 0, phase: 'lobby', cars: [], players: [], shots: [], nades: [], items: [], left: 0, over: null };
+let input = {}, firing = false, muted = false, audio, shake = 0, hitAt = 0, parts = [], stains = [], texts = [], feed = [], booms = [];
+const mouse = { x: 0, y: 0 }, cam = { x: 2000, y: 1400 };
+const me = () => S.players.find(p => p.id === myId);
+// تشخیص خودکار گوشی و تبلت
+const touch = matchMedia('(pointer: coarse)').matches;
+const sticks = { move: null, aim: null };
+let aimAngle = 0;
+if (touch) { document.body.classList.add('touch'); zoom = .55; }
+const tg = window.Telegram?.WebApp;
+if (tg?.initData) {
+  tg.ready(); tg.expand(); tg.disableVerticalSwipes?.();
+  document.getElementById('name').value = tg.initDataUnsafe.user?.first_name?.slice(0, 14) || '';
+}
+function resize() { canvas.width = innerWidth; canvas.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+function sound(freq, dur, vol, type = 'square') {
+  if (!audio || muted || vol <= .002) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  o.frequency.exponentialRampToValueAtTime(freq / 4, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(.001, t + dur);
+  o.connect(g).connect(audio.destination);
+  o.start(); o.stop(t + dur);
+}
+function burst(x, y, color, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 7, v = Math.random() * speed;
+    parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 20 + Math.random() * 20, color });
+  }
+}
+
+const ground = document.createElement('canvas');
+const zone = (x, y) => (x >= 2000 ? 1 : 0) + (y >= 1400 ? 2 : 0);
+const THEMES = [
+  { floor: '#4a4f58', dots: ['#555b65', '#3f444c'], roof: '#a8574a', top: '#c56d5c' },
+  { floor: '#46743f', dots: ['#548a49', '#3b6436', '#e9d66b'], roof: '#6b4c33', top: '#8a6444' },
+  { floor: '#c9a86a', dots: ['#d9bb80', '#b59355'], roof: '#8f5f3c', top: '#b07a4f' },
+  { floor: '#cfdde6', dots: ['#ffffff', '#b4c8d6'], roof: '#3f5f7d', top: '#5a7fa0' }
+];
+function bake() {
+  ground.width = map.W; ground.height = map.H;
+  const g = ground.getContext('2d');
+  const box = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
+  let n = 3;
+  const rnd = () => (n = n * 16807 % 2147483647) / 2147483647;
+  THEMES.forEach((t, i) => {
+    const ox = i % 2 * 2000, oy = i > 1 ? 1400 : 0;
+    box(ox, oy, 2000, 1400, t.floor);
+    for (let k = 0; k < 1400; k++) {
+      const size = 3 + rnd() * 9;
+      box(ox + rnd() * 1990, oy + rnd() * 1390, size, size * .6, t.dots[k % t.dots.length]);
+    }
+    if (i === 0) for (let x = 0; x < 2000; x += 100) for (let y = 0; y < 1400; y += 100) { g.strokeStyle = '#0002'; g.strokeRect(ox + x, oy + y, 100, 100); }
+  });
+  // جاده‌ها با پیاده‌رو و خط‌کشی
+  box(1890, 0, 220, map.H, '#8b8f94'); box(0, 1290, map.W, 220, '#8b8f94');
+  box(1905, 0, 190, map.H, '#2b2e33'); box(0, 1305, map.W, 190, '#2b2e33');
+  box(1905, 1305, 190, 190, '#2b2e33');
+  for (let y = 20; y < map.H; y += 90) if (Math.abs(y - 1380) > 140) box(1996, y, 8, 45, '#f2c94c');
+  for (let x = 20; x < map.W; x += 90) if (Math.abs(x - 1980) > 140) box(x, 1396, 45, 8, '#f2c94c');
+  for (let k = 0; k < 8; k++) {
+    for (const y of [1250, 1515]) box(1915 + k * 23, y, 13, 35, '#eee');
+    for (const x of [1850, 2115]) box(x, 1315 + k * 23, 35, 13, '#eee');
+  }
+  // ساختمان‌ها با سایه، پشت‌بام و جزئیات
+  for (const w of map.walls) if (!w.tree) {
+    const t = THEMES[zone(w.x, w.y)];
+    box(w.x + 16, w.y + 18, w.w, w.h, '#0005');
+    box(w.x, w.y, w.w, w.h, t.roof);
+    box(w.x + 6, w.y + 6, w.w - 12, w.h - 12, t.top);
+    for (let k = 14; k < Math.max(w.w, w.h) - 10; k += 18)
+      if (w.w > w.h) box(w.x + k, w.y + 6, 3, w.h - 12, '#0003'); else box(w.x + 6, w.y + k, w.w - 12, 3, '#0003');
+    g.strokeStyle = '#0008'; g.lineWidth = 3; g.strokeRect(w.x, w.y, w.w, w.h);
+    if (zone(w.x, w.y) === 3) box(w.x + 3, w.y + 3, w.w - 6, 7, '#fff');
+  }
+}
+function plant(w) {
+  const x = w.x + 18, y = w.y + 18, z = zone(x, y);
+  if (z === 2) {
+    rect(x - 9, y - 30, 18, 52, '#3f7d3a'); rect(x - 26, y - 14, 18, 10, '#3f7d3a');
+    rect(x - 26, y - 28, 9, 18, '#3f7d3a'); rect(x + 8, y - 2, 18, 10, '#3f7d3a'); rect(x + 17, y - 18, 9, 18, '#3f7d3a');
+    return;
+  }
+  const c = z === 0 ? ['#2f5d3a', '#3f7a4a', '#56975c'] : z === 1 ? ['#1f4d24', '#2d6a31', '#46894a'] : ['#2c5560', '#5f8b93', '#eef6fa'];
+  circle(x + 10, y + 12, 36, '#0004');
+  circle(x, y, 38, c[0]); circle(x - 7, y - 7, 27, c[1]); circle(x - 12, y - 12, 13, c[2]);
+}
+socket.on('init', d => { myId = d.id; map = d; bake(); });
+const $ = id => document.getElementById(id);
+let joined = false;
+let buffer = [], offset = null, frame = performance.now();
+function smooth() {
+  if (!buffer.length) return;
+  const t = performance.now() - offset - 80;
+  while (buffer.length > 2 && buffer[1].now <= t) buffer.shift();
+  const a = buffer[0], b = buffer[1] || a;
+  const k = b === a ? 1 : Math.max(0, Math.min(1, (t - a.now) / (b.now - a.now)));
+  const mix = key => {
+    const old = new Map(a[key].map((o, i) => [o.id ?? i, o]));
+    return b[key].map((o, i) => {
+      const p = old.get(o.id ?? i);
+      if (!p || Math.hypot(o.x - p.x, o.y - p.y) > 200) return { ...o };
+      const n = { ...o, x: p.x + (o.x - p.x) * k, y: p.y + (o.y - p.y) * k };
+      for (const g of ['angle', 'a']) if (g in o) n[g] = p[g] + Math.atan2(Math.sin(o[g] - p[g]), Math.cos(o[g] - p[g])) * k;
+      return n;
+    });
+  };
+  S = { ...b, players: mix('players'), cars: mix('cars'), shots: mix('shots'), nades: mix('nades') };
+}
+socket.on('state', s => {
+  const d = performance.now() - s.now;
+  offset = offset === null || Math.abs(d - offset) > 500 ? d : offset + (d - offset) * (d < offset ? .3 : .02);
+  buffer.push(s);
+  if (buffer.length > 20) buffer.shift();
+  document.body.classList.toggle('playing', s.phase === 'playing');
+  if (!joined) return;
+  $('lobby').style.display = s.phase === 'lobby' ? 'flex' : 'none';
+  if (s.phase !== 'lobby') return;
+  $('list').textContent = s.players.map(p => p.name + (p.ready ? ' ✅' : ' ⏳') + (p.id === s.host ? ' (میزبان)' : '')).join('  |  ');
+  for (const k of ['bots', 'level']) {
+    $(k).disabled = s.host !== myId;
+    if (s.host !== myId) $(k).value = s.opts[k];
+  }
+});
+for (const k of ['bots', 'level']) $(k).onchange = () => socket.emit('opts', { bots: +$('bots').value, level: +$('level').value });
+$('ready').onclick = () => { socket.emit('ready'); $('ready').blur(); };
+socket.on('disconnect', () => { joined = false; location.reload(); });
+socket.on('fx', list => list.forEach(e => {
+  const near = Math.max(0, 1 - Math.hypot(e.x - cam.x, e.y - cam.y) / 1100);
+  if (e.t === 'shot') {
+    sound({ pistol: 420, smg: 320, shotgun: 150, sniper: 700 }[e.gun], e.gun === 'sniper' ? .3 : .1, .09 * near);
+    burst(e.x + Math.cos(e.a) * 34, e.y + Math.sin(e.a) * 34, '#ffd566', 4, 4);
+    if (e.id === myId) shake = Math.max(shake, { pistol: 3, smg: 3, shotgun: 10, sniper: 12 }[e.gun]);
+  } else if (e.t === 'hit') {
+    burst(e.x, e.y, '#d7263d', 8, 4);
+    if (e.by === myId) { hitAt = Date.now(); texts.push({ x: e.x, y: e.y - 20, v: e.v, at: Date.now() }); sound(1200, .05, .08, 'sine'); }
+    if (e.id === myId) { shake = 9; sound(130, .15, .12, 'sawtooth'); }
+  } else if (e.t === 'die') {
+    stains = [...stains, { x: e.x, y: e.y, r: 18 + Math.random() * 10 }].slice(-40);
+    burst(e.x, e.y, '#d7263d', 30, 7);
+  } else if (e.t === 'boom') {
+    booms.push({ x: e.x, y: e.y, at: Date.now() });
+    burst(e.x, e.y, '#ff8c1a', 40, 11); burst(e.x, e.y, '#777', 25, 5);
+    shake = Math.max(shake, 22 * near); sound(110, .5, .3 * near, 'sawtooth');
+  } else if (e.t === 'spark') burst(e.x, e.y, '#cfd8dc', 3, 3);
+  else if (e.t === 'dash') burst(e.x, e.y, '#8fd3ff', 14, 4);
+  else if (e.t === 'pick' && e.id === myId) sound(900, .12, .1, 'triangle');
+  else if (e.t === 'feed') feed = [...feed, { v: e.v, at: Date.now() }].slice(-5);
+}));
+
+document.getElementById('lobby').onsubmit = e => {
+  e.preventDefault();
+  audio = new AudioContext();
+  socket.emit('join', document.getElementById('name').value);
+  joined = true;
+  $('enter').hidden = $('name').hidden = true;
+  $('room').hidden = false;
+  document.activeElement.blur();
+};
+const KEYS = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
+function nade() {
+  socket.emit('nade', Math.hypot(mouse.x - canvas.width / 2, mouse.y - canvas.height / 2) / zoom);
+}
+function send() {
+  const p = me();
+  if (!p) return;
+  const angle = Math.atan2((mouse.y - canvas.height / 2) / zoom + cam.y - p.y, (mouse.x - canvas.width / 2) / zoom + cam.x - p.x);
+  socket.emit('input', { input, firing, angle: touch ? aimAngle : angle });
+}
+setInterval(send, 1000 / 30);
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.repeat) return;
+  if (KEYS[e.code]) { input[KEYS[e.code]] = true; send(); }
+  if (e.code.startsWith('Shift')) socket.emit('dash');
+  if (e.code === 'KeyR') socket.emit('reload');
+  if (e.code === 'KeyQ') socket.emit('swap');
+  if (e.code === 'KeyG') nade();
+  if (e.code === 'KeyE') socket.emit('car');
+  if (e.code === 'KeyV') scope = true;
+  if (e.code === 'KeyM') muted = !muted;
+});
+addEventListener('wheel', e => zoom = Math.max(.4, Math.min(1.4, zoom - Math.sign(e.deltaY) * .08)));
+addEventListener('keyup', e => { if (e.code === 'KeyV') scope = false; if (KEYS[e.code]) input[KEYS[e.code]] = false; });
+addEventListener('blur', () => { input = {}; firing = false; });
+addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+addEventListener('mouseup', e => { if (e.button === 0) firing = false; });
+function stickUpdate(side, e) {
+  const st = sticks[side], dx = e.clientX - st.x, dy = e.clientY - st.y, d = Math.hypot(dx, dy), k = Math.min(1, 55 / (d || 1));
+  st.dx = dx * k; st.dy = dy * k;
+  if (side === 'move') {
+    input = { left: dx < -18, right: dx > 18, up: dy < -18, down: dy > 18 };
+    if (!sticks.aim && d > 18) aimAngle = Math.atan2(dy, dx);
+  } else {
+    if (d > 10) aimAngle = Math.atan2(dy, dx);
+    firing = d > 35;
+  }
+}
+canvas.addEventListener('pointerdown', e => {
+  if (!touch) return;
+  e.preventDefault();
+  const side = e.clientX < innerWidth / 2 ? 'move' : 'aim';
+  if (sticks[side]) return;
+  canvas.setPointerCapture(e.pointerId);
+  sticks[side] = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
+});
+canvas.addEventListener('pointermove', e => {
+  for (const side in sticks) if (sticks[side]?.id === e.pointerId) stickUpdate(side, e);
+});
+for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, e => {
+  for (const side in sticks) if (sticks[side]?.id === e.pointerId) {
+    sticks[side] = null;
+    if (side === 'move') input = {}; else firing = false;
+  }
+});
+document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const act = b.dataset.act;
+  if (act === 'nade') socket.emit('nade', 320); else socket.emit(act);
+}));
+canvas.oncontextmenu = e => e.preventDefault();
+canvas.onmousedown = e => {
+  if (touch) return;
+  if (e.button === 0) { firing = true; send(); }
+  if (e.button === 2) nade();
+};
+
+function circle(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+function rect(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
+function text(v, x, y, color = '#e8eef2', size = 14, align = 'center') {
+  ctx.font = `bold ${size}px Tahoma`; ctx.textAlign = align; ctx.direction = 'rtl';
+  ctx.lineWidth = 3; ctx.strokeStyle = '#101418'; ctx.strokeText(v, x, y);
+  ctx.fillStyle = color; ctx.fillText(v, x, y);
+}
+
+function soldier(p) {
+  if (p.dead || p.car !== null) return;
+  const mine = p.id === myId;
+  circle(p.x + 5, p.y + 7, 17, '#0006');
+  ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle);
+  const len = { pistol: 16, smg: 24, shotgun: 28, sniper: 40 }[p.gun];
+  rect(8, 3, len, p.gun === 'shotgun' ? 8 : 6, '#05070a');
+  rect(-9, -18, 18, 36, mine ? '#1f6f8b' : '#8b2f2f');
+  circle(8, 10, 5, '#e0ac7e'); circle(14, 3, 5, '#e0ac7e');
+  circle(0, 0, 13, mine ? '#35b6e0' : '#e0524d');
+  circle(3, 0, 6, '#0004');
+  ctx.restore();
+  if (p.shield > S.now) { ctx.strokeStyle = '#8fd3ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y, 24, 0, 7); ctx.stroke(); }
+  text(p.name, p.x, p.y - 34, mine ? '#8fd3ff' : '#ffd0cc', 12);
+  rect(p.x - 20, p.y - 29, 40, 5, '#000a');
+  rect(p.x - 20, p.y - 29, p.hp * .4, 5, p.hp > 35 ? '#4ade80' : '#ff5a5a');
+  rect(p.x - 20, p.y - 23, p.armor * .8, 3, '#7cc4ff');
+}
+
+function hud(p) {
+  const w = canvas.width, h = canvas.height, sec = Math.ceil(S.left / 1000);
+  text(`${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`, w / 2, 30, '#ffb000', 22);
+  [...S.players].sort((a, b) => b.kills - a.kills).slice(0, touch ? 3 : 6).forEach((q, i) =>
+    text(`${i + 1}. ${q.name}: ${q.kills} / ${q.deaths}`, w - 14, 28 + i * 22, q.id === myId ? '#ffb000' : '#e8eef2', 14, 'right'));
+  feed = feed.filter(f => Date.now() - f.at < 5000);
+  feed.forEach((f, i) => text(f.v, 14, (touch ? 104 : 28) + i * 22, '#ffd0cc', 14, 'left'));
+  const k = (touch ? 110 : 220) / map.W, mx = 14, my = touch ? 8 : h - map.H * k - 14;
+  rect(mx, my, map.W * k, map.H * k, '#000a');
+  map.walls.forEach(o => rect(mx + o.x * k, my + o.y * k, o.w * k, o.h * k, '#778'));
+  S.items.forEach(o => circle(mx + o.x * k, my + o.y * k, 2, '#ffb000'));
+  if (p) {
+    S.cars.filter(c => c.hp > 0).forEach(c => rect(mx + c.x * k - 3, my + c.y * k - 3, 6, 6, '#c084fc'));
+    S.players.filter(q => q.id !== myId && !q.dead).forEach(q => {
+      const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy);
+      if (d > 1400) return;
+      circle(mx + q.x * k, my + q.y * k, 3, '#ff5a5a');
+      // فلش کنار صفحه برای دشمن خارج از دید
+      if (Math.abs(dx * zoom) > w / 2 || Math.abs(dy * zoom) > h / 2)
+        circle(w / 2 + dx / d * (Math.min(w, h) / 2 - 70), h / 2 + dy / d * (Math.min(w, h) / 2 - 70), 6, '#ff5a5acc');
+    });
+    if (p.car !== null) text(`بدنه ماشین: ${Math.max(0, S.cars[p.car].hp)}  (E پیاده شدن)`, w / 2, h - 76, '#c084fc', 18);
+    else if (S.cars.some(c => c.hp > 0 && !c.driver && Math.hypot(c.x - p.x, c.y - p.y) < 75)) text('E: سوار شدن', w / 2, h / 2 + 70, '#c084fc', 18);
+    circle(mx + p.x * k, my + p.y * k, 4, '#35b6e0');
+    text(`جان ${p.hp}   زره ${p.armor}`, w / 2, h - 46, p.hp > 35 ? '#4ade80' : '#ff5a5a', 20);
+    const ammo = p.reloading ? 'در حال خشاب‌گذاری...' : `${p.ammo} / ${p.gun === 'pistol' ? '∞' : p.reserve}`;
+    text(`${NAMES[p.gun]}: ${ammo}`, w / 2, h - 18, p.ammo ? '#e8eef2' : '#ff5a5a', 18);
+    text(`نارنجک: ${p.nades} | جاخالی: ${p.dashAt > S.now ? Math.ceil((p.dashAt - S.now) / 1000) : 'آماده'}`, w - 14, h - 18, '#ffb000', 16, 'right');
+    if (p.hp < 35) { ctx.strokeStyle = '#ff000055'; ctx.lineWidth = 30; ctx.strokeRect(0, 0, w, h); }
+    if (p.dead) text('کشته شدی! بازگشت تا چند لحظه دیگر', w / 2, h / 2 - 60, '#ff5a5a', 30);
+  }
+  if (S.over !== null) {
+    rect(0, h / 2 - 70, w, 120, '#000c');
+    text(`برنده: ${S.over}`, w / 2, h / 2, '#ffb000', 40);
+    text('دور بعدی به‌زودی شروع می‌شود', w / 2, h / 2 + 32);
+  }
+  if (touch) {
+    for (const st of Object.values(sticks)) if (st) {
+      circle(st.x, st.y, 55, '#ffffff22'); circle(st.x + st.dx, st.y + st.dy, 24, '#ffffff66');
+    }
+    return;
+  }
+  ctx.strokeStyle = Date.now() - hitAt < 120 ? '#ff3b3b' : '#fff'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+    ctx.moveTo(mouse.x + dx * 5, mouse.y + dy * 5); ctx.lineTo(mouse.x + dx * 13, mouse.y + dy * 13);
+  }
+  ctx.stroke();
+}
+
+function render() {
+  smooth();
+  const t = performance.now(), dt = Math.min(3, (t - frame) / (1000 / 60)); frame = t;
+  const p = me(), now = Date.now();
+  // نشانه خودت بدون تأخیر می‌چرخد
+  if (p && p.car === null) p.angle = touch ? aimAngle : Math.atan2((mouse.y - canvas.height / 2) / zoom + cam.y - p.y, (mouse.x - canvas.width / 2) / zoom + cam.x - p.x);
+  // دوربین کمی به سمت نشانه متمایل می‌شود
+  const tx = p ? p.x + (mouse.x - canvas.width / 2) / zoom * (scope ? 1.3 : .35) : map.W / 2;
+  const ty = p ? p.y + (mouse.y - canvas.height / 2) / zoom * (scope ? 1.3 : .35) : map.H / 2;
+  const follow = 1 - Math.pow(.8, dt);
+  cam.x += (tx - cam.x) * follow; cam.y += (ty - cam.y) * follow;
+  rect(0, 0, canvas.width, canvas.height, '#0b0e11');
+  ctx.save();
+  ctx.translate(canvas.width / 2 + (Math.random() - .5) * shake, canvas.height / 2 + (Math.random() - .5) * shake);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-cam.x, -cam.y);
+  shake *= Math.pow(.85, dt);
+  ctx.drawImage(ground, 0, 0);
+  stains.forEach(s => circle(s.x, s.y, s.r, '#6e101c88'));
+  for (const it of S.items) {
+    const y = it.y + Math.sin(now / 250) * 3;
+    circle(it.x, y, 18, '#ffb00033');
+    if (it.type === 'health') { rect(it.x - 9, y - 3, 18, 6, '#4ade80'); rect(it.x - 3, y - 9, 6, 18, '#4ade80'); }
+    else if (it.type === 'armor') circle(it.x, y, 9, '#7cc4ff');
+    else rect(it.x - 13, y - 4, 26, 8, '#ffb000');
+    text(NAMES[it.type], it.x, it.y + 32, '#ffd98a', 11);
+  }
+  for (const s of S.shots) {
+    ctx.strokeStyle = s.gun === 'sniper' ? '#9ff3ff' : '#ffe27a'; ctx.lineWidth = s.gun === 'sniper' ? 4 : 3;
+    ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x - s.vx, s.y - s.vy); ctx.stroke();
+  }
+  S.nades.forEach(n => { circle(n.x, n.y, 7, '#4b6b2a'); circle(n.x, n.y, 3, now % 200 < 100 ? '#f33' : '#600'); });
+  for (const c of S.cars) if (c.hp > 0) {
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.a);
+    rect(-34, -18, 76, 44, '#0004');
+    for (const x of [-30, 16]) for (const y of [-26, 18]) rect(x, y, 16, 8, '#111');
+    rect(-38, -22, 76, 44, c.driver === myId ? '#1f8fb8' : c.driver ? '#b83b3b' : '#8d6bd1');
+    rect(-14, -17, 34, 34, '#1b2229'); rect(34, -18, 4, 9, '#fff3a0'); rect(34, 9, 4, 9, '#fff3a0');
+    ctx.restore();
+    rect(c.x - 25, c.y - 42, c.hp / 6, 5, '#c084fc');
+  }
+  S.players.forEach(soldier);
+  // تاج درخت‌ها نیمه‌شفاف است تا دشمن زیرش پیدا باشد
+  ctx.globalAlpha = .88;
+  map.walls.forEach(w => w.tree && plant(w));
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = '#ffb000'; ctx.lineWidth = 6; ctx.strokeRect(0, 0, map.W, map.H);
+  parts = parts.filter(a => (a.life -= dt) > 0).slice(-400);
+  parts.forEach(a => { a.x += a.vx * dt; a.y += a.vy * dt; a.vx *= Math.pow(.9, dt); a.vy *= Math.pow(.9, dt); rect(a.x - 2, a.y - 2, 4, 4, a.color); });
+  booms = booms.filter(b => now - b.at < 300);
+  booms.forEach(b => { ctx.globalAlpha = 1 - (now - b.at) / 300; circle(b.x, b.y, 40 + (now - b.at) * .4, '#ffb347'); ctx.globalAlpha = 1; });
+  texts = texts.filter(t => now - t.at < 700);
+  texts.forEach(t => text(t.v, t.x, t.y - (now - t.at) / 20, '#ffdd57', 17));
+  ctx.restore();
+  hud(p);
+  requestAnimationFrame(render);
+}
+render();
+</script>
+</body>
+</html>

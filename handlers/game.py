@@ -63,6 +63,23 @@ def snake_button(chat_type: str) -> dict:
     return {"text": "🐍 بازی مار (Snake Pro)", "web_app": {"url": url}}
 
 
+def shooter_button(chat_type: str) -> dict:
+    return game_button("🔫 میدان آتش (شوتر)", f"{config.WEBHOOK_URL}/shooter/", True, chat_type)
+
+
+async def shooter_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "🔫 میدان آتش\n\nبرای ورود به لابی دکمه زیر را بزنید:",
+        api_kwargs={"reply_markup": {"inline_keyboard": [[shooter_button(update.effective_chat.type)]]}},
+    )
+
+
+def game_menu_rows(chat_type: str) -> list:
+    rows = [[snake_button(chat_type)], [{"text": "⚫⚪ میدان مسابقه اتللو", "callback_data": "oth_hub"}]]
+    rows.append([shooter_button(chat_type)])
+    return rows
+
+
 def lobby_markup(chat_id: int | None = None):
     return {"inline_keyboard": othello_game.lobby_buttons(chat_id)}
 
@@ -105,11 +122,7 @@ async def game_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown",
             api_kwargs={
                 "reply_markup": {
-                    "inline_keyboard": [[
-                        snake_button(ct)
-                    ], [
-                        {"text": "⚫⚪ میدان مسابقه اتللو", "callback_data": "oth_hub"}
-                    ]]
+                    "inline_keyboard": game_menu_rows(ct)
                 }
             }
         )
@@ -321,6 +334,7 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 game_handler = CommandHandler("game", game_command)
+shooter_handler = CommandHandler("shooter", shooter_command)
 tello_handler = CommandHandler("tello", tello_command)
 othello_callback_handler = CallbackQueryHandler(othello_callback, pattern="^oth_")
 leaderboard_handler = CommandHandler("leaderboard", leaderboard_command)
