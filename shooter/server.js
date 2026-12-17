@@ -5,7 +5,7 @@ const path = require('path');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, { path: '/shooter/socket.io' });
 app.use(express.static(path.join(__dirname, 'public')));
 
 const W = 4000, H = 2800, R = 16, LIMIT = 30, ROUND = 480000, CELL = 50;
@@ -384,4 +384,4 @@ setInterval(() => {
   while (lag >= 1000 / 30) { tick(); lag -= 1000 / 30; }
 }, 5);
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+server.listen(PORT, process.env.HOST, () => console.log(`Server running on http://localhost:${PORT}`));

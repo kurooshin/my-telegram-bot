@@ -42,9 +42,9 @@
   <p>حرکت: WASD | شلیک: کلیک چپ | نارنجک: کلیک راست یا G<br>جاخالی: Shift | خشاب: R | تعویض سلاح: Q | ماشین: E | زوم: چرخ موس | دوربین دوچشمی: V | قطع صدا: M</p>
 </form>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/socket.io/socket.io.js"></script>
+<script src="/shooter/socket.io/socket.io.js"></script>
 <script>
-const socket = io({ transports: ['websocket'] }), canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
+const socket = io({ path: '/shooter/socket.io', transports: ['websocket'] }), canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
 const NAMES = { pistol: 'کلت', smg: 'مسلسل', shotgun: 'شاتگان', sniper: 'تک‌تیرانداز', health: 'جان', armor: 'زره' };
 const MAG = { pistol: 12, smg: 32, shotgun: 6, sniper: 5 };
 let zoom = .75, scope = false;

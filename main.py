@@ -12,6 +12,7 @@ import database
 import ai_service
 import ratelimit
 import tg_auth
+import shooter_proxy
 from handlers.admin_panel import panel_conversation, toggle_group_handler, debug_ai_handler
 from handlers.text_responses import keyword_handler
 from handlers.say_command import say_handler
@@ -22,7 +23,7 @@ from handlers.smart_reply import (
     forget_me_handler,
     privacy_handler,
 )
-from handlers.game import game_handler, tello_handler, othello_callback_handler, leaderboard_handler, start_handler
+from handlers.game import game_handler, shooter_handler, tello_handler, othello_callback_handler, leaderboard_handler, start_handler
 import othello_game
 
 logging.basicConfig(
@@ -261,6 +262,7 @@ async def main():
     application.add_handler(debug_ai_handler)
     application.add_handler(say_handler)
     application.add_handler(game_handler)
+    application.add_handler(shooter_handler)
     application.add_handler(tello_handler)
     application.add_handler(othello_callback_handler)
     application.add_handler(start_handler)
@@ -291,6 +293,7 @@ async def main():
     commands = [
         ("start", "ورود و شروع ربات"),
         ("game", "منوی بازی‌ها (ماربازی و اتللو)"),
+        ("shooter", "میدان آتش (بازی شوتر)"),
         ("tello", "شروع یا پیوستن به لابی اتللو"),
         ("leaderboard", "جدول رده‌بندی برترین‌ها"),
         ("menu", "منوی مدیریت"),
@@ -318,9 +321,12 @@ async def main():
         ("/api/othello/chat", OthelloChatHandler),
         ("/api/leaderboard", LeaderboardHandler),
         ("/health", HealthHandler),
+        *shooter_proxy.routes,
     ])
     tornado_app.listen(port_number, "0.0.0.0")
     logger.info("Bot and game server running on port %d", port_number)
+
+    shooter_task = asyncio.create_task(shooter_proxy.run_game_server())
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -331,6 +337,7 @@ async def main():
         await stop_event.wait()
     finally:
         logger.info("Shutting down bot server...")
+        shooter_task.cancel()
         tornado_app.stop()
         await database.close_pool()
         await application.stop()
