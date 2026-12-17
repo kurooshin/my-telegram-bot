@@ -3,6 +3,8 @@ import os
 TOKEN = os.environ.get("BOT_TOKEN", "123456789:TEST_BOT_TOKEN")
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "http://localhost:8080")
 DB_URI = os.environ.get("DATABASE_URL", "postgresql://user:pass@localhost:5432/dbname")
+# آدرس HTTPS سرویس شوتر (پوشه shooter). اگر خالی باشد دکمه‌اش نمایش داده نمی‌شود.
+SHOOTER_URL = os.environ.get("SHOOTER_URL", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 

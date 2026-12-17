@@ -63,6 +63,13 @@ def snake_button(chat_type: str) -> dict:
     return {"text": "🐍 بازی مار (Snake Pro)", "web_app": {"url": url}}
 
 
+def game_menu_rows(chat_type: str) -> list:
+    rows = [[snake_button(chat_type)], [{"text": "⚫⚪ میدان مسابقه اتللو", "callback_data": "oth_hub"}]]
+    if config.SHOOTER_URL:
+        rows.append([game_button("🔫 میدان آتش (شوتر)", config.SHOOTER_URL, True, chat_type)])
+    return rows
+
+
 def lobby_markup(chat_id: int | None = None):
     return {"inline_keyboard": othello_game.lobby_buttons(chat_id)}
 
@@ -105,11 +112,7 @@ async def game_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown",
             api_kwargs={
                 "reply_markup": {
-                    "inline_keyboard": [[
-                        snake_button(ct)
-                    ], [
-                        {"text": "⚫⚪ میدان مسابقه اتللو", "callback_data": "oth_hub"}
-                    ]]
+                    "inline_keyboard": game_menu_rows(ct)
                 }
             }
         )
